@@ -25,7 +25,6 @@ services:
       - ./backend/.env
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/vetscanner
-      FRONTEND_URL: http://localhost:3000
     depends_on:
       db:
         condition: service_healthy
