@@ -1,0 +1,38 @@
+name: CI
+
+# Checks every pull request: the frontend builds and the backend image builds
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    name: "Frontend: build"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./vetscanner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vetscanner/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+
+  backend:
+    name: "Backend: Docker build"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true  # model files
+
+      - name: Build backend image
+        run: docker build -f backend/Dockerfile .
