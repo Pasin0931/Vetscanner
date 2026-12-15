@@ -1,0 +1,33 @@
+name: Deploy backend
+
+# Runs on the OptiPlex (self-hosted runner) after every push to main
+# The frontend is deployed separately by Vercel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:  # lets you run it by hand from GitHub
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true  # model files
+
+      # Real keys live in the BACKEND_ENV GitHub secret, never in git
+      - name: Write backend .env
+        env:
+          BACKEND_ENV: ${{ secrets.BACKEND_ENV }}
+        run: printf '%s\n' "$BACKEND_ENV" > backend/.env
+
+      - name: Build and start backend + database
+        run: docker compose -p vetscanner up -d --build db backend
+
+      - name: Remove .env from the runner folder
+        if: always()
+        run: rm -f backend/.env
+
+      - name: Clean old images
+        run: docker image prune -f
