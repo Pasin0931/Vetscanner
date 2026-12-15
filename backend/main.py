@@ -29,6 +29,7 @@ load_dotenv()
 base.metadata.create_all(bind=engine)
 
 ALLOWed_FILE_TYPE = [".svs", ".tiff", ".tif", ".ndpi"]
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
 
 app = FastAPI()
@@ -41,8 +42,7 @@ app.add_middleware(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        FRONTEND_URL,
     ],
     allow_credentials=True,
     allow_methods=["*"],
