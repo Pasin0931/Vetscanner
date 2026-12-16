@@ -21,6 +21,86 @@ type ScanStatus = "idle" | "uploading" | "processing" | "done" | "error"
 const ACCEPT_FILETYPE = [".svs", ".tiff", ".tif", ".ndpi"]
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024 // 5GB ceiling, adjust as needed
 
+// Cloudflare blocks requests over 100 MB, so the slide is sent in 50 MB pieces
+const CHUNK_SIZE = 50 * 1024 * 1024
+const POLL_INTERVAL_MS = 5000
+const API_URL = process.env.NEXT_PUBLIC_API_URL
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const apiPost = async (path: string, body: FormData, signal: AbortSignal) => {
+    const res = await fetch(`${API_URL}${path}`, { method: "POST", body, credentials: "include", signal })
+    if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.detail || `Request failed (status ${res.status})`)
+    }
+    return res.json()
+}
+
+// Retry a piece a few times so one bad moment doesn't fail the whole upload
+const sendChunk = async (uploadId: string, chunk: Blob, offset: number, signal: AbortSignal) => {
+    for (let attempt = 1; ; attempt++) {
+        const form = new FormData()
+        form.append("offset", offset.toString())
+        form.append("chunk", chunk)
+        try {
+            return await apiPost(`/scan/upload/${uploadId}/chunk`, form, signal)
+        } catch (err) {
+            if (signal.aborted || attempt >= 3) throw err
+            await sleep(2000)
+        }
+    }
+}
+
+// Wait until the background scan finishes
+const waitForScan = async (scanId: number, signal: AbortSignal) => {
+    while (true) {
+        await sleep(POLL_INTERVAL_MS)
+        if (signal.aborted) return
+        try {
+            const res = await fetch(`${API_URL}/scan/${scanId}/status`, { credentials: "include", signal })
+            if (res.status === 401 || res.status === 404) {
+                throw new Error("Lost track of the scan. Check History for the result.")
+            }
+            if (!res.ok) continue
+            const data = await res.json()
+            if (data.status === "completed") return
+            if (data.status === "failed") {
+                throw new Error(data.error ? `Scan failed: ${data.error}` : "Scan failed. Please try again.")
+            }
+        } catch (err) {
+            if (err instanceof TypeError) continue // brief network blip, keep checking
+            throw err
+        }
+    }
+}
+
+const downloadReport = async (scanId: number, signal: AbortSignal) => {
+    const res = await fetch(`${API_URL}/scan/${scanId}/report`, { credentials: "include", signal })
+    if (!res.ok) throw new Error(`Could not download the report (status ${res.status}). Check History.`)
+    const blob = await res.blob()
+
+    const disposition = res.headers.get("Content-Disposition") || ""
+    // Prefer the UTF-8 name (supports Thai), fall back to the plain one
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
+    const plainMatch = disposition.match(/filename="([^"]+)"/)
+    const filename = utf8Match
+        ? decodeURIComponent(utf8Match[1])
+        : plainMatch ? plainMatch[1] : `vetscanner_report_${Date.now()}.pdf`
+
+    // trigger the browser to download automatically
+    const downloadUrl = window.URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = downloadUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(downloadUrl)
+
+    return filename
+}
+
 export default function ScanPage() {
     const [patients, setPatients] = useState<Patient[]>([])
     const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null)
@@ -33,7 +113,7 @@ export default function ScanPage() {
     const [result, setResult] = useState<any>(null)
 
     const fileInputRef = useRef<HTMLInputElement>(null)
-    const xhrRef = useRef<XMLHttpRequest | null>(null)
+    const abortRef = useRef<AbortController | null>(null)
 
     const { setIsScanning } = useScanContext()
 
@@ -110,7 +190,7 @@ export default function ScanPage() {
         return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
     }
 
-    const handle_bt = () => {
+    const handle_bt = async () => {
         if (!selectedPatientId) {
             alert("Please select a patient first")
             return
@@ -120,75 +200,52 @@ export default function ScanPage() {
             return
         }
 
+        const controller = new AbortController()
+        abortRef.current = controller
+        const { signal } = controller
+
         setStatus("uploading")
         setProgress(0)
         setErrorMessage("")
         setIsScanning(true)
 
-        const formData = new FormData()
-        formData.append("file", file)
-        formData.append("patient_id", selectedPatientId.toString())
+        try {
+            // 1. Start an upload
+            const startForm = new FormData()
+            startForm.append("patient_id", selectedPatientId.toString())
+            startForm.append("filename", file.name)
+            const { upload_id } = await apiPost("/scan/upload/start", startForm, signal)
 
-        const xhr = new XMLHttpRequest()
-        xhrRef.current = xhr
-
-        xhr.responseType = "blob"
-
-        xhr.upload.onprogress = (event) => {
-            if (event.lengthComputable) {
-                const percent = Math.round((event.loaded / event.total) * 100)
-                setProgress(percent)
+            // 2. Send the slide piece by piece
+            for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+                await sendChunk(upload_id, file.slice(offset, offset + CHUNK_SIZE), offset, signal)
+                setProgress(Math.round((Math.min(offset + CHUNK_SIZE, file.size) / file.size) * 100))
             }
-        }
 
-        xhr.upload.onload = () => {
+            // 3. Start the scan, then wait for it
             setStatus("processing")
-        }
+            const { scan_id } = await apiPost(`/scan/upload/${upload_id}/finish`, new FormData(), signal)
+            await waitForScan(scan_id, signal)
+            if (signal.aborted) return
 
-        xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) {
-                const blob = xhr.response as Blob
-
-                const disposition = xhr.getResponseHeader("Content-Disposition") || ""
-                // Prefer the UTF-8 name (supports Thai), fall back to the plain one
-                const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
-                const plainMatch = disposition.match(/filename="([^"]+)"/)
-                const filename = utf8Match
-                    ? decodeURIComponent(utf8Match[1])
-                    : plainMatch ? plainMatch[1] : `vetscanner_report_${Date.now()}.pdf`
-
-                // trigger the browser to download automatically
-                const downloadUrl = window.URL.createObjectURL(blob)
-                const link = document.createElement("a")
-                link.href = downloadUrl
-                link.download = filename
-                document.body.appendChild(link)
-                link.click()
-                document.body.removeChild(link)
-                window.URL.revokeObjectURL(downloadUrl)
-
-                setResult({ filename })
-                setStatus("done")
-            } else {
-                setErrorMessage(`Scan failed (status ${xhr.status}). Please try again.`)
-                setStatus("error")
-            }
-            setIsScanning(false)
-        }
-
-        xhr.onerror = () => {
-            setErrorMessage("Network error. Check your connection and try again.")
+            // 4. Download the report
+            const filename = await downloadReport(scan_id, signal)
+            setResult({ filename })
+            setStatus("done")
+        } catch (err) {
+            if (signal.aborted) return
+            const message = err instanceof TypeError
+                ? "Network error. Check your connection and try again."
+                : (err as Error).message
+            setErrorMessage(message)
             setStatus("error")
+        } finally {
             setIsScanning(false)
         }
-
-        xhr.open("POST", `${process.env.NEXT_PUBLIC_API_URL}/scan/model`)
-        xhr.withCredentials = true
-        xhr.send(formData)
     }
 
     const handleCancel = () => {
-        xhrRef.current?.abort()
+        abortRef.current?.abort()
         setStatus("idle")
         setProgress(0)
         setIsScanning(false)
