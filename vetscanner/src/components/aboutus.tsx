@@ -18,7 +18,7 @@ export default function AboutUs() {
 
             <Section title="Our mission">
                 Reviewing a tumor biopsy under a microscope is slow, repetitive,
-                and easy to get wrong when you're tired or rushed. Vetscanner
+                and easy to get wrong when you&apos;re tired or rushed. Vetscanner
                 exists to give veterinarians a second pair of eyes, upload a
                 whole slide image, and our pipeline segments the tissue, flags
                 the regions most likely to contain tumor, and classifies the
@@ -36,7 +36,7 @@ export default function AboutUs() {
             </Section>
 
             <Section title="A research tool, not a replacement">
-                Vetscanner is built to support a veterinary pathologist's
+                Vetscanner is built to support a veterinary pathologist&apos;s
                 judgment, not substitute for it. Every diagnosis should be
                 confirmed by a qualified professional before being acted on.
             </Section>
@@ -45,7 +45,7 @@ export default function AboutUs() {
                 <p>
                     Our models are trained on the CAnine CuTaneous Cancer Histology
                     (CATCH) dataset, made publicly available through The Cancer
-                    Imaging Archive. We're grateful to the authors and to everyone
+                    Imaging Archive. We&apos;re grateful to the authors and to everyone
                     who contributed samples, annotations, or technical support to
                     its creation.
                 </p>

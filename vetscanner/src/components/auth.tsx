@@ -33,9 +33,9 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
             // alert("Login success")
             // location.reload()
             router.push("/dashboard");
-        } catch (err: any) {
+        } catch (err) {
             console.log("Login failed !!!", err)
-            setErrorMsg(err.message)
+            setErrorMsg((err as Error).message)
         }
     }
 
@@ -44,8 +44,8 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
         try {
             await register(email, password)
             alert("Register success")
-        } catch (err: any) {
-            setErrorMsg(err.message)
+        } catch (err) {
+            setErrorMsg((err as Error).message)
         }
     }
 
