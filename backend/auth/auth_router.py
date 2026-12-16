@@ -45,7 +45,7 @@ async def google_login(
     if remember == "true":
         redirect_uri = f"{redirect_uri}?remember_me=true"
 
-    return await oauth.google.authorize_redirect(request, redirect_uri)
+    return await oauth.google.authorize_redirect(request, redirect_uri, prompt="select_account")
 
 
 @router.get(
