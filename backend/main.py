@@ -17,6 +17,8 @@ from scan_lib import process_slide, generate_pdf_report
 import shutil
 import tempfile
 import json
+import threading
+import uuid
 from urllib.parse import quote
 
 from cloudinary_api import config
@@ -159,7 +161,7 @@ def nuke_patients(current_user=Depends(get_current_user), db: Session = Depends(
     db.query(Images).filter(Images.pet_id.in_(patient_ids)).delete(synchronize_session=False)
     db.query(Scan_Logs).filter(Scan_Logs.patient_id.in_(patient_ids)).delete(synchronize_session=False)
     db.query(Patients).filter(Patients.user_id == current_user.id).delete(synchronize_session=False)
-    
+
     db.execute(text("ALTER SEQUENCE patients_id_seq RESTART WITH 1"))
     db.commit()
     return {"message": "patients nuked"}
@@ -180,7 +182,7 @@ def get_all_logs(current_user=Depends(get_current_user), db: Session = Depends(g
 
              "result": json.loads(log.result) if log.result else {},
              "status": log.status,
-             
+
              "confidence_score": log.confidence_score,
              "pdf_report": log.pdf_report,
              "created_at": log.created_at } for log in logs]
@@ -209,14 +211,14 @@ def delete_history(history_id: int, current_user=Depends(get_current_user), db: 
     if not log:
         raise HTTPException(status_code=404, detail="Current history not found")
 
-    # Cloudinary Deletion        
+    # Cloudinary Deletion
     if log.pdf_report:
-        try: 
+        try:
             public_id = log.pdf_report.split("/upload/")[1].split("/", 1)[1]
             public_id = "vetscanner-reports/" + public_id.rsplit(".", 1)[0]
             delete_pdf(public_id)
         except:
-            raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")                    
+            raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")
 
     # Log Deletion
     db.delete(log)
@@ -225,7 +227,7 @@ def delete_history(history_id: int, current_user=Depends(get_current_user), db: 
     return {"message": "patient deleted"}
 
 @app.delete("/histories")
-def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(get_db)):    
+def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     logs = (
         db.query(Scan_Logs)
         .join(Patients, Scan_Logs.patient_id == Patients.id)
@@ -235,16 +237,16 @@ def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(g
 
     if not logs:
         raise HTTPException(status_code=404, detail="No past history")
-    
-    # Cloudinary Deletion    
+
+    # Cloudinary Deletion
     for i in logs:
         if i.pdf_report:
-            try: 
+            try:
                 public_id = i.pdf_report.split("/upload/")[1].split("/", 1)[1]
                 public_id = "vetscanner-reports/" + public_id.rsplit(".", 1)[0]
                 delete_pdf(public_id)
             except:
-                raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")                    
+                raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")
 
     # Logs Deletion
     log_ids = [i.id for i in logs]
@@ -254,44 +256,45 @@ def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(g
     return {"message": f"Nuke history logs db"}
 
 # Reports load process ============================================================================
-@app.post("/scan/model")
-async def scan_slide(file: UploadFile = File(...), patient_id: int = Form(...), current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+# Cloudflare blocks requests over 100 MB and waits at most 100 seconds, so:
+#   1. the browser sends the slide in small pieces (start -> chunk -> finish)
+#   2. the scan runs in the background, and the browser checks /status until it's done
 
-    patient = db.query(Patients).filter(Patients.id == patient_id, Patients.user_id == current_user.id).first()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found !")
- 
-    # validate file type
-    i, ext = os.path.splitext(file.filename.lower())
-    if ext not in ALLOWed_FILE_TYPE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type '{ext}'. Allowed: {' '.join(ALLOWed_FILE_TYPE)}"
-        )
- 
-    # crash mid-scan still leaves a record rather than all gone
-    scan_log = Scan_Logs(
-        patient_id=patient_id,
-        xray_image="",  # filled in with the annotated thumbnail after processing
-        status="processing",
-        model_version="UNet_resnet18_512_2 + efficientnet_1024_0",
+UPLOADS = {}       # upload_id -> {"user_id", "patient_id", "path"}
+SCAN_ERRORS = {}   # scan_id -> error message, shown to the user on failure
+
+
+def _report_path(scan_id: int) -> str:
+    return os.path.join(tempfile.gettempdir(), f"report_{scan_id}.pdf")
+
+
+def _get_upload(upload_id: str, user_id: int) -> dict:
+    upload = UPLOADS.get(upload_id)
+    if not upload or upload["user_id"] != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return upload
+
+
+def _get_own_scan(db: Session, scan_id: int, user_id: int):
+    scan_log = (
+        db.query(Scan_Logs)
+        .join(Patients, Scan_Logs.patient_id == Patients.id)
+        .filter(Scan_Logs.id == scan_id, Patients.user_id == user_id)
+        .first()
     )
-    db.add(scan_log)
-    db.commit()
-    db.refresh(scan_log)
- 
-    # Stream the upload to a temp file on disk rather than buffering in memory
-    tmp_dir = tempfile.gettempdir()
-    tmp_path = os.path.join(tmp_dir, f"scan_{scan_log.id}{ext}")
- 
+    if not scan_log:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return scan_log
+
+
+def _run_scan(scan_id: int, slide_path: str, patient_name: str):
+    # Runs in its own thread, so it needs its own database session
+    db = SessionLocal()
+    scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
     try:
-        with open(tmp_path, "wb") as out_file:
-            shutil.copyfileobj(file.file, out_file)
- 
-        # Run the actual segmentation + classification pipeline
-        # This is synchronous and will block for some minutes on large slides
-        result = process_slide(tmp_path)
- 
+        # Run the actual segmentation + classification pipeline (takes minutes)
+        result = process_slide(slide_path)
+
         # report break down
         scan_log.xray_image = result["thumbnail"]  # annotated thumbnail, base64
         scan_log.result = json.dumps({
@@ -302,36 +305,121 @@ async def scan_slide(file: UploadFile = File(...), patient_id: int = Form(...), 
             "message": result["message"],
         })
         scan_log.confidence_score = result["confidence_score"]
-        scan_log.status = "completed"
-        db.commit()
- 
-        # Build pdf file
-        # Its never written to disk or saved in the database, ( IMPLEMENT )
-        pdf_bytes = generate_pdf_report(result, patient.name, scan_log.id)
- 
-        filename = f"scan_report_{patient.name}_{scan_log.id}"
- 
+
+        pdf_bytes = generate_pdf_report(result, patient_name, scan_id)
+
+        filename = f"scan_report_{patient_name}_{scan_id}"
         pdf_upload = upload_pdf(pdf_bytes, filename)
         scan_log.pdf_report = pdf_upload["url"]
+
+        # Keep the pdf until the browser downloads it
+        with open(_report_path(scan_id), "wb") as f:
+            f.write(pdf_bytes)
+
+        scan_log.status = "completed"
         db.commit()
- 
-        # Headers only allow plain English letters, so Thai names go in the encoded filename*
-        ascii_name = f"scan_report_{scan_log.id}.pdf"
-        utf8_name = quote(f"{filename}.pdf")
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
-            }
-        )
- 
+
     except Exception as e:
+        print(f"Scan {scan_id} failed: {e}")
+        SCAN_ERRORS[scan_id] = str(e)
         scan_log.status = "failed"
         db.commit()
-        raise HTTPException(status_code=500, detail=f"Scan processing failed: {str(e)}")
- 
+
     finally:
-        # discard .svs file after finished
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        # discard the slide file after finished
+        if os.path.exists(slide_path):
+            os.remove(slide_path)
+        db.close()
+
+
+@app.post("/scan/upload/start")
+def start_upload(patient_id: int = Form(...), filename: str = Form(...), current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    patient = db.query(Patients).filter(Patients.id == patient_id, Patients.user_id == current_user.id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found !")
+
+    # validate file type
+    _, ext = os.path.splitext(filename.lower())
+    if ext not in ALLOWed_FILE_TYPE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext}'. Allowed: {' '.join(ALLOWed_FILE_TYPE)}"
+        )
+
+    upload_id = uuid.uuid4().hex
+    path = os.path.join(tempfile.gettempdir(), f"upload_{upload_id}{ext}")
+    open(path, "wb").close()
+
+    UPLOADS[upload_id] = {"user_id": current_user.id, "patient_id": patient_id, "path": path}
+    return {"upload_id": upload_id}
+
+
+@app.post("/scan/upload/{upload_id}/chunk")
+def upload_chunk(upload_id: str, offset: int = Form(...), chunk: UploadFile = File(...), current_user=Depends(get_current_user)):
+    upload = _get_upload(upload_id, current_user.id)
+
+    size = os.path.getsize(upload["path"])
+    if offset > size:
+        raise HTTPException(status_code=409, detail="An earlier piece is missing")
+
+    with open(upload["path"], "r+b") as f:
+        f.truncate(offset)  # a retried piece replaces the failed one
+        f.seek(offset)
+        shutil.copyfileobj(chunk.file, f)
+
+    return {"received": os.path.getsize(upload["path"])}
+
+
+@app.post("/scan/upload/{upload_id}/finish")
+def finish_upload(upload_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    upload = _get_upload(upload_id, current_user.id)
+    UPLOADS.pop(upload_id, None)
+
+    patient = db.query(Patients).filter(Patients.id == upload["patient_id"]).first()
+
+    # crash mid-scan still leaves a record rather than all gone
+    scan_log = Scan_Logs(
+        patient_id=patient.id,
+        xray_image="",  # filled in with the annotated thumbnail after processing
+        status="processing",
+        model_version="UNet_resnet18_512_2 + efficientnet_1024_0",
+    )
+    db.add(scan_log)
+    db.commit()
+    db.refresh(scan_log)
+
+    threading.Thread(target=_run_scan, args=(scan_log.id, upload["path"], patient.name), daemon=True).start()
+
+    return {"scan_id": scan_log.id}
+
+
+@app.get("/scan/{scan_id}/status")
+def scan_status(scan_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    scan_log = _get_own_scan(db, scan_id, current_user.id)
+    return {"status": scan_log.status, "error": SCAN_ERRORS.get(scan_id)}
+
+
+@app.get("/scan/{scan_id}/report")
+def scan_report(scan_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    scan_log = _get_own_scan(db, scan_id, current_user.id)
+
+    path = _report_path(scan_id)
+    if scan_log.status != "completed" or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Report not ready")
+
+    with open(path, "rb") as f:
+        pdf_bytes = f.read()
+    os.remove(path)
+
+    filename = f"scan_report_{scan_log.patient.name}_{scan_id}"
+
+    # Headers only allow plain English letters, so Thai names go in the encoded filename*
+    ascii_name = f"scan_report_{scan_id}.pdf"
+    utf8_name = quote(f"{filename}.pdf")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+        }
+    )
