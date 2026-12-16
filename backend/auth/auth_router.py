@@ -27,6 +27,9 @@ FRONTEND_URL = os.getenv("FRONTEND_URL")
 # set COOKIE_SECURE=true when running on HTTPS (production level)
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 
+# set COOKIE_DOMAIN=.yourdomain.com so frontend and backend subdomains share the login cookie
+COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") or None
+
 router = APIRouter()
 
 
@@ -78,6 +81,7 @@ async def google_callback(request: Request, db: Session = Depends(get_db)):
             value=session_id,
             httponly=True,
             secure=COOKIE_SECURE,
+            domain=COOKIE_DOMAIN,
             samesite="lax",
             max_age=2592000
         )
@@ -87,6 +91,7 @@ async def google_callback(request: Request, db: Session = Depends(get_db)):
             value=session_id,
             httponly=True,
             secure=COOKIE_SECURE,
+            domain=COOKIE_DOMAIN,
             samesite="lax"
         )
 
@@ -108,7 +113,7 @@ def logout(
         }
     )
 
-    response.delete_cookie("session_id")
+    response.delete_cookie("session_id", domain=COOKIE_DOMAIN)
 
     return response
 
@@ -170,6 +175,7 @@ def login(
             value=session_id,
             httponly=True,
             secure=COOKIE_SECURE,
+            domain=COOKIE_DOMAIN,
             samesite="lax",
             max_age=2592000
         )
@@ -179,6 +185,7 @@ def login(
             value=session_id,
             httponly=True,
             secure=COOKIE_SECURE,
+            domain=COOKIE_DOMAIN,
             samesite="lax"
         )
 
