@@ -110,7 +110,7 @@ export default function ScanPage() {
     const [status, setStatus] = useState<ScanStatus>("idle")
     const [progress, setProgress] = useState(0)
     const [errorMessage, setErrorMessage] = useState("")
-    const [result, setResult] = useState<any>(null)
+    const [result, setResult] = useState<{ filename: string } | null>(null)
 
     const fileInputRef = useRef<HTMLInputElement>(null)
     const abortRef = useRef<AbortController | null>(null)
