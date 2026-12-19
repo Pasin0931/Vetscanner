@@ -1,13 +1,35 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Text
+import secrets
+
+from sqlalchemy import BigInteger, Column, Integer, String, Float, ForeignKey, DateTime, Text, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import base
 from pydantic import BaseModel
 
+# How many digits each table's ids have
+ID_DIGITS = {"users": 10, "patients": 12, "scan_logs": 12, "images": 12}
+
+
+def new_id(digits: int) -> int:
+    # Never starts with 0, so it always has the full number of digits
+    smallest = 10 ** (digits - 1)
+    return smallest + secrets.randbelow(9 * smallest)
+
+
+def random_id(table: str):
+    def generate(context):
+        while True:
+            id_ = new_id(ID_DIGITS[table])
+            taken = context.connection.execute(text(f"SELECT 1 FROM {table} WHERE id = :id"), {"id": id_}).first()
+            if not taken:
+                return id_
+    return generate
+
+
 class Users(base):
     __tablename__ = "users"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True, index=True, default=random_id("users"))
     email = Column(String, nullable=False, unique=True)
     password = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -19,7 +41,7 @@ class Users(base):
 class Patients(base):
     __tablename__ = "patients"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True, index=True, default=random_id("patients"))
     name = Column(String, nullable=False)
     breed = Column(String, nullable=True)
     age = Column(Integer, nullable=True)
@@ -29,7 +51,7 @@ class Patients(base):
     species = Column(String, nullable=False)
     patient_portrait = Column(String, nullable=True)
     status = Column(String, nullable=True)         
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    user_id = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     patient_of = relationship("Users", back_populates="patients")
@@ -38,8 +60,8 @@ class Patients(base):
 class Scan_Logs(base):
     __tablename__ = "scan_logs"
 
-    id = Column(Integer, primary_key=True, index=True)
-    patient_id = Column(Integer, ForeignKey("patients.id"), nullable=False)
+    id = Column(BigInteger, primary_key=True, index=True, default=random_id("scan_logs"))
+    patient_id = Column(BigInteger, ForeignKey("patients.id"), nullable=False)
     xray_image = Column(String, nullable=False)
     result = Column(Text, nullable=True)                           # Scan result
     confidence_score = Column(Float, nullable=True)
@@ -54,9 +76,9 @@ class Scan_Logs(base):
 class Images(base):
     __tablename__ = "images"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True, index=True, default=random_id("images"))
     image_url = Column(String, nullable=False)
-    pet_id = Column(Integer, ForeignKey("patients.id"), nullable=False)
+    pet_id = Column(BigInteger, ForeignKey("patients.id"), nullable=False)
     public_id = Column(String, nullable=False)
     type = Column(String, nullable=False)  # PROFILE | MEDICAL_RECORD | XRAY | LAB_RESULT
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -65,7 +87,7 @@ class UserSession(base):
     __tablename__ = "sessions"
 
     id = Column(String, primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id"))
+    user_id = Column(BigInteger, ForeignKey("users.id"))
     expires_at = Column(DateTime)
 
 class RegisterRequest(BaseModel):

@@ -1,6 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form
 from sqlalchemy.orm import Session
-from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -12,8 +11,11 @@ import os
 from dotenv import load_dotenv
 
 from model import Users, Patients, Scan_Logs, Images
+from upgrade_ids import upgrade_ids
 
 from scan_lib import process_slide, generate_pdf_report
+from contextlib import asynccontextmanager
+import glob
 import shutil
 import tempfile
 import json
@@ -29,12 +31,19 @@ load_dotenv()
 
 
 base.metadata.create_all(bind=engine)
+upgrade_ids(engine)
 
 ALLOWed_FILE_TYPE = [".svs", ".tiff", ".tif", ".ndpi"]
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    clean_up_interrupted_scans()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     SessionMiddleware,
@@ -81,7 +90,7 @@ app.include_router(
 # Patients ========================================================================================================================================================
 @app.get("/patients")
 def get_all_patients(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.query(Patients).filter(Patients.user_id == current_user.id).order_by(Patients.id).all()
+    return db.query(Patients).filter(Patients.user_id == current_user.id).order_by(Patients.created_at, Patients.id).all()
 
 @app.get("/patients/{patient_id}")
 def get_patient(patient_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
@@ -129,11 +138,25 @@ def edit_patient(name_: str, breed_: str, age_: int, weight_: float, gender_: st
     db.commit()
     return {"message": "patient updated"}
 
+def _delete_reports(logs):
+    # If Cloudinary fails, stop before the database is touched so the user can try again
+    for log in logs:
+        if not log.pdf_report:
+            continue
+        try:
+            delete_pdf(log.pdf_report)
+        except Exception as e:
+            print(f"Report of scan {log.id} was not deleted: {e}")
+            raise HTTPException(status_code=502, detail="Could not delete the report from Cloudinary. Please try again.")
+
+
 @app.delete("/patients/{patient_id}")
 def delete_patient(patient_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     this_ = db.query(Patients).filter(Patients.user_id == current_user.id, Patients.id == patient_id).first()
     if not this_:
         raise HTTPException(status_code=404, detail="Patient not found")
+
+    _delete_reports(db.query(Scan_Logs).filter(Scan_Logs.patient_id == patient_id).all())
 
     images = db.query(Images).filter(Images.pet_id == patient_id).all()
     for img in images:
@@ -154,6 +177,8 @@ def nuke_patients(current_user=Depends(get_current_user), db: Session = Depends(
 
     patient_ids = [i.id for i in this_]
 
+    _delete_reports(db.query(Scan_Logs).filter(Scan_Logs.patient_id.in_(patient_ids)).all())
+
     images = db.query(Images).filter(Images.pet_id.in_(patient_ids)).all()
     for img in images:
         delete_image(img.public_id)
@@ -161,8 +186,6 @@ def nuke_patients(current_user=Depends(get_current_user), db: Session = Depends(
     db.query(Images).filter(Images.pet_id.in_(patient_ids)).delete(synchronize_session=False)
     db.query(Scan_Logs).filter(Scan_Logs.patient_id.in_(patient_ids)).delete(synchronize_session=False)
     db.query(Patients).filter(Patients.user_id == current_user.id).delete(synchronize_session=False)
-
-    db.execute(text("ALTER SEQUENCE patients_id_seq RESTART WITH 1"))
     db.commit()
     return {"message": "patients nuked"}
 
@@ -173,6 +196,7 @@ def get_all_logs(current_user=Depends(get_current_user), db: Session = Depends(g
         db.query(Scan_Logs)
         .join(Patients, Scan_Logs.patient_id == Patients.id)
         .filter(Patients.user_id == current_user.id)
+        .order_by(Scan_Logs.created_at, Scan_Logs.id)
         .all()
     )
 
@@ -212,13 +236,7 @@ def delete_history(history_id: int, current_user=Depends(get_current_user), db: 
         raise HTTPException(status_code=404, detail="Current history not found")
 
     # Cloudinary Deletion
-    if log.pdf_report:
-        try:
-            public_id = log.pdf_report.split("/upload/")[1].split("/", 1)[1]
-            public_id = "vetscanner-reports/" + public_id.rsplit(".", 1)[0]
-            delete_pdf(public_id)
-        except:
-            raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")
+    _delete_reports([log])
 
     # Log Deletion
     db.delete(log)
@@ -239,14 +257,7 @@ def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(g
         raise HTTPException(status_code=404, detail="No past history")
 
     # Cloudinary Deletion
-    for i in logs:
-        if i.pdf_report:
-            try:
-                public_id = i.pdf_report.split("/upload/")[1].split("/", 1)[1]
-                public_id = "vetscanner-reports/" + public_id.rsplit(".", 1)[0]
-                delete_pdf(public_id)
-            except:
-                raise HTTPException(status_code=404, detail="Failed to retrieve files from cloudinary")
+    _delete_reports(logs)
 
     # Logs Deletion
     log_ids = [i.id for i in logs]
@@ -266,6 +277,25 @@ SCAN_ERRORS = {}   # scan_id -> error message, shown to the user on failure
 
 def _report_path(scan_id: int) -> str:
     return os.path.join(tempfile.gettempdir(), f"report_{scan_id}.pdf")
+
+
+def clean_up_interrupted_scans():
+    # Scans run inside this process, so any still "processing" at startup died with the last one
+    db = SessionLocal()
+    try:
+        for scan_log in db.query(Scan_Logs).filter(Scan_Logs.status == "processing").all():
+            scan_log.status = "failed"
+            SCAN_ERRORS[scan_log.id] = "The server restarted during this scan. Please scan again."
+        db.commit()
+    finally:
+        db.close()
+
+    # Their slide files are useless now, and can be up to 5 GB each
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), "upload_" + "[0-9a-f]" * 32 + ".*")):
+        try:
+            os.remove(path)
+        except OSError as e:
+            print(f"Could not remove {path}: {e}")
 
 
 def _get_upload(upload_id: str, user_id: int) -> dict:
@@ -291,6 +321,7 @@ def _run_scan(scan_id: int, slide_path: str, patient_name: str):
     # Runs in its own thread, so it needs its own database session
     db = SessionLocal()
     scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
+    pdf_url = None
     try:
         # Run the actual segmentation + classification pipeline (takes minutes)
         result = process_slide(slide_path)
@@ -310,7 +341,8 @@ def _run_scan(scan_id: int, slide_path: str, patient_name: str):
 
         filename = f"scan_report_{patient_name}_{scan_id}"
         pdf_upload = upload_pdf(pdf_bytes, filename)
-        scan_log.pdf_report = pdf_upload["url"]
+        pdf_url = pdf_upload["url"]
+        scan_log.pdf_report = pdf_url
 
         # Keep the pdf until the browser downloads it
         with open(_report_path(scan_id), "wb") as f:
@@ -321,9 +353,23 @@ def _run_scan(scan_id: int, slide_path: str, patient_name: str):
 
     except Exception as e:
         print(f"Scan {scan_id} failed: {e}")
-        SCAN_ERRORS[scan_id] = str(e)
-        scan_log.status = "failed"
-        db.commit()
+        db.rollback()
+
+        # Nothing was saved, so don't leave the pdf behind
+        if pdf_url:
+            try:
+                delete_pdf(pdf_url)
+            except Exception as delete_error:
+                print(f"Report of scan {scan_id} was not deleted: {delete_error}")
+        if os.path.exists(_report_path(scan_id)):
+            os.remove(_report_path(scan_id))
+
+        # The record is gone if the user deleted it during the scan
+        scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
+        if scan_log:
+            SCAN_ERRORS[scan_id] = str(e)
+            scan_log.status = "failed"
+            db.commit()
 
     finally:
         # discard the slide file after finished
