@@ -112,7 +112,7 @@ export default function DisplayPage() {
         }
     }
 
-    const delete_patient = async (id: number) => {
+    const delete_patient = async (id: string) => {
         if (!confirm("Are you sure ?")) return
         try {
             setLoading(true)
@@ -123,6 +123,9 @@ export default function DisplayPage() {
             if (res.ok) {
                 fetch_patients()
                 alert("Patient deleted")
+            } else {
+                const errBody = await res.json().catch(() => null)
+                alert(errBody?.detail ?? "Error while deleting patient")
             }
         } catch (error) {
             alert("Error while deleting patient")

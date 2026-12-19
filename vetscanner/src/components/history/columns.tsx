@@ -18,9 +18,9 @@ import { redirect } from "next/navigation"
 import Link from "next/link"
 
 export type Catalogue = {
-    id: number,
+    id: string,
     diagnose: string,
-    patient_id: number,
+    patient_id: string,
     patient_name: string,
     xray_image: string,
     result: string, // May convert to PDF
@@ -33,8 +33,8 @@ export type Catalogue = {
 
 // Types for fetching
 export type History_fetch = {
-    id: number
-    patient_id: number
+    id: string
+    patient_id: string
     patient: string
     result: Result
     pdf_report: string
@@ -115,7 +115,7 @@ export const columns: ColumnDef<History_fetch>[] = [
                     <DropdownMenuContent align="end">
                         <DropdownMenuLabel>Actions</DropdownMenuLabel>
                         <DropdownMenuItem
-                            onClick={()=> navigator.clipboard.writeText(cata.id.toString())}
+                            onClick={()=> navigator.clipboard.writeText(cata.id)}
                         >
                             Copy ID
                         </DropdownMenuItem>

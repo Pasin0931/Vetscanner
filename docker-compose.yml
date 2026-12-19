@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: vetscanner
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"  # only reachable from this machine
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

@@ -19,7 +19,7 @@ router = APIRouter(
 
 @router.post("/")
 async def upload(
-    pet_id: int,
+    pet_id: str,
     type: str,
     file: UploadFile = File(...),
     current_user=Depends(get_current_user),

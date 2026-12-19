@@ -53,7 +53,7 @@ const sendChunk = async (uploadId: string, chunk: Blob, offset: number, signal: 
 }
 
 // Wait until the background scan finishes
-const waitForScan = async (scanId: number, signal: AbortSignal) => {
+const waitForScan = async (scanId: string, signal: AbortSignal) => {
     while (true) {
         await sleep(POLL_INTERVAL_MS)
         if (signal.aborted) return
@@ -75,7 +75,7 @@ const waitForScan = async (scanId: number, signal: AbortSignal) => {
     }
 }
 
-const downloadReport = async (scanId: number, signal: AbortSignal) => {
+const downloadReport = async (scanId: string, signal: AbortSignal) => {
     const res = await fetch(`${API_URL}/scan/${scanId}/report`, { credentials: "include", signal })
     if (!res.ok) throw new Error(`Could not download the report (status ${res.status}). Check History.`)
     const blob = await res.blob()
@@ -103,7 +103,7 @@ const downloadReport = async (scanId: number, signal: AbortSignal) => {
 
 export default function ScanPage() {
     const [patients, setPatients] = useState<Patient[]>([])
-    const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null)
+    const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null)
     const [loadingPatients, setLoadingPatients] = useState(false)
 
     const [file, setFile] = useState<File | null>(null)
@@ -212,7 +212,7 @@ export default function ScanPage() {
         try {
             // 1. Start an upload
             const startForm = new FormData()
-            startForm.append("patient_id", selectedPatientId.toString())
+            startForm.append("patient_id", selectedPatientId)
             startForm.append("filename", file.name)
             const { upload_id } = await apiPost("/scan/upload/start", startForm, signal)
 

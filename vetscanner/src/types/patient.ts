@@ -1,5 +1,5 @@
 export type Patient = {
-    id: number
+    id: string
     name: string
     breed: string | null
     age: number | null
@@ -9,7 +9,7 @@ export type Patient = {
     species: string
     patient_portrait: string | null
     status: string | null
-    user_id: number
+    user_id: string
     created_at: string
 }
 

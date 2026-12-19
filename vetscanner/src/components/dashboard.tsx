@@ -44,8 +44,8 @@ type ResultProps = {
 }
 
 type DataProps = {
-  id: number
-  patient_id: number
+  id: string
+  patient_id: string
   patient: string
   result: ResultProps
   confidence_score: number | null
