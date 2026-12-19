@@ -30,8 +30,8 @@ from cloudinary_api.service import delete_image, upload_pdf, delete_pdf
 load_dotenv()
 
 
-base.metadata.create_all(bind=engine)
 upgrade_ids(engine)
+base.metadata.create_all(bind=engine)
 
 ALLOWed_FILE_TYPE = [".svs", ".tiff", ".tif", ".ndpi"]
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
@@ -93,7 +93,7 @@ def get_all_patients(current_user=Depends(get_current_user), db: Session = Depen
     return db.query(Patients).filter(Patients.user_id == current_user.id).order_by(Patients.created_at, Patients.id).all()
 
 @app.get("/patients/{patient_id}")
-def get_patient(patient_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def get_patient(patient_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     patient = db.query(Patients).filter(
         Patients.id == patient_id,
         Patients.user_id == current_user.id
@@ -122,7 +122,7 @@ def create_patient(name_: str, breed_: str, age_: int, weight_: float, gender_: 
     return {"message": "patients added to db", "id": new_patient.id}
 
 @app.put("/patients/{patient_id}")
-def edit_patient(name_: str, breed_: str, age_: int, weight_: float, gender_: str, description_: str, species_: str, potrait_: str, status_: str, patient_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def edit_patient(name_: str, breed_: str, age_: int, weight_: float, gender_: str, description_: str, species_: str, potrait_: str, status_: str, patient_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     this_ = db.query(Patients).filter(Patients.user_id == current_user.id, Patients.id == patient_id).first()
     if not this_:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -151,7 +151,7 @@ def _delete_reports(logs):
 
 
 @app.delete("/patients/{patient_id}")
-def delete_patient(patient_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def delete_patient(patient_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     this_ = db.query(Patients).filter(Patients.user_id == current_user.id, Patients.id == patient_id).first()
     if not this_:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -212,11 +212,11 @@ def get_all_logs(current_user=Depends(get_current_user), db: Session = Depends(g
              "created_at": log.created_at } for log in logs]
 
 @app.get("/histories/{history_id}")
-def get_history(history_id: int, current_user=Depends(get_current_user)):
+def get_history(history_id: str, current_user=Depends(get_current_user)):
     return {"message": f"Return history {history_id} if belongs to user id {current_user.id}"}
 
 @app.get("/histories/patient/{patient_id}")
-def get_patient_histories(patient_id: int, current_user=Depends(get_current_user)):
+def get_patient_histories(patient_id: str, current_user=Depends(get_current_user)):
     return {"message": f"Return all histories for patient id {patient_id} of user id {current_user.id}"}
 
 @app.post("/histories/upload")
@@ -224,7 +224,7 @@ def upload_scan(current_user=Depends(get_current_user)):
     return {"message": f"Upload scan into db"}
 
 @app.delete("/histories/{history_id}")
-def delete_history(history_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def delete_history(history_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     log = (
         db.query(Scan_Logs)
         .join(Patients, Scan_Logs.patient_id == Patients.id)
@@ -275,7 +275,7 @@ UPLOADS = {}       # upload_id -> {"user_id", "patient_id", "path"}
 SCAN_ERRORS = {}   # scan_id -> error message, shown to the user on failure
 
 
-def _report_path(scan_id: int) -> str:
+def _report_path(scan_id: str) -> str:
     return os.path.join(tempfile.gettempdir(), f"report_{scan_id}.pdf")
 
 
@@ -298,14 +298,14 @@ def clean_up_interrupted_scans():
             print(f"Could not remove {path}: {e}")
 
 
-def _get_upload(upload_id: str, user_id: int) -> dict:
+def _get_upload(upload_id: str, user_id: str) -> dict:
     upload = UPLOADS.get(upload_id)
     if not upload or upload["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="Upload not found")
     return upload
 
 
-def _get_own_scan(db: Session, scan_id: int, user_id: int):
+def _get_own_scan(db: Session, scan_id: str, user_id: str):
     scan_log = (
         db.query(Scan_Logs)
         .join(Patients, Scan_Logs.patient_id == Patients.id)
@@ -317,7 +317,7 @@ def _get_own_scan(db: Session, scan_id: int, user_id: int):
     return scan_log
 
 
-def _run_scan(scan_id: int, slide_path: str, patient_name: str):
+def _run_scan(scan_id: str, slide_path: str, patient_name: str):
     # Runs in its own thread, so it needs its own database session
     db = SessionLocal()
     scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
@@ -379,7 +379,7 @@ def _run_scan(scan_id: int, slide_path: str, patient_name: str):
 
 
 @app.post("/scan/upload/start")
-def start_upload(patient_id: int = Form(...), filename: str = Form(...), current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def start_upload(patient_id: str = Form(...), filename: str = Form(...), current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     patient = db.query(Patients).filter(Patients.id == patient_id, Patients.user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found !")
@@ -440,13 +440,13 @@ def finish_upload(upload_id: str, current_user=Depends(get_current_user), db: Se
 
 
 @app.get("/scan/{scan_id}/status")
-def scan_status(scan_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def scan_status(scan_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     scan_log = _get_own_scan(db, scan_id, current_user.id)
     return {"status": scan_log.status, "error": SCAN_ERRORS.get(scan_id)}
 
 
 @app.get("/scan/{scan_id}/report")
-def scan_report(scan_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def scan_report(scan_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     scan_log = _get_own_scan(db, scan_id, current_user.id)
 
     path = _report_path(scan_id)

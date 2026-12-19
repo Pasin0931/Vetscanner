@@ -112,7 +112,7 @@ export default function DisplayPage() {
         }
     }
 
-    const delete_patient = async (id: number) => {
+    const delete_patient = async (id: string) => {
         if (!confirm("Are you sure ?")) return
         try {
             setLoading(true)
