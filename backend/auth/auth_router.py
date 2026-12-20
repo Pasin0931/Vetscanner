@@ -33,6 +33,20 @@ COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") or None
 router = APIRouter()
 
 
+def _set_session_cookie(response, session_id: str, remember: bool = False):
+    cookie_kwargs = {
+        "key": "session_id",
+        "value": session_id,
+        "httponly": True,
+        "secure": COOKIE_SECURE,
+        "domain": COOKIE_DOMAIN,
+        "samesite": "lax",
+    }
+    if remember:
+        cookie_kwargs["max_age"] = 2592000
+    response.set_cookie(**cookie_kwargs)
+
+
 @router.get("/google/login")
 async def google_login(
     request: Request
@@ -74,26 +88,7 @@ async def google_callback(request: Request, db: Session = Depends(get_db)):
 
     # Go straight into the app after Google login
     response = RedirectResponse(url=f"{FRONTEND_URL}/dashboard")
-
-    if remember:
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            httponly=True,
-            secure=COOKIE_SECURE,
-            domain=COOKIE_DOMAIN,
-            samesite="lax",
-            max_age=2592000
-        )
-    else:
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            httponly=True,
-            secure=COOKIE_SECURE,
-            domain=COOKIE_DOMAIN,
-            samesite="lax"
-        )
+    _set_session_cookie(response, session_id, remember=remember)
 
     return response
 
@@ -134,10 +129,19 @@ def register(
 
     db.add(user)
     db.commit()
+    db.refresh(user)
 
-    return {
-        "message": "register success"
-    }
+    expire_days = 30 if body.remember_me else SESSION_EXPIRE_DAYS
+    session_id = create_session(db, user.id, expire_days=expire_days)
+
+    response = JSONResponse(
+        {
+            "message": "register success"
+        }
+    )
+    _set_session_cookie(response, session_id, remember=body.remember_me)
+
+    return response
 
 @router.post("/login")
 def login(
@@ -168,26 +172,7 @@ def login(
             "message": "login success"
         }
     )
-
-    if body.remember_me:
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            httponly=True,
-            secure=COOKIE_SECURE,
-            domain=COOKIE_DOMAIN,
-            samesite="lax",
-            max_age=2592000
-        )
-    else:
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            httponly=True,
-            secure=COOKIE_SECURE,
-            domain=COOKIE_DOMAIN,
-            samesite="lax"
-        )
+    _set_session_cookie(response, session_id, remember=body.remember_me)
 
     return response
 

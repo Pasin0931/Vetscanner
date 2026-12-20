@@ -26,6 +26,7 @@ from urllib.parse import quote
 from cloudinary_api import config
 from cloudinary_api.upload import router as upload_router
 from cloudinary_api.service import delete_image, upload_pdf, delete_pdf
+from rate_limit import RateLimitMiddleware, create_rate_limiter_from_env
 
 load_dotenv()
 
@@ -45,9 +46,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+rate_limiter = create_rate_limiter_from_env()
+
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET_KEY"),
+)
+
+# Added before CORSMiddleware so CORS headers are still included on 429 responses
+app.add_middleware(
+    RateLimitMiddleware,
+    limiter=rate_limiter,
 )
 
 app.add_middleware(
@@ -58,7 +67,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],  # lets the browser read the report file name
+    expose_headers=[
+        "Content-Disposition",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "Retry-After",
+    ],  # lets the browser read the report file name and rate-limit metadata
 )
 
 app.include_router(upload_router)
