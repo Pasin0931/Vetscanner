@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from model import Users, Patients, Scan_Logs, Images
 from upgrade_ids import upgrade_ids
 
-from scan_lib import process_slide, generate_pdf_report
+from scan_worker import ScanQueueFullError, create_scan_manager_from_env
 from contextlib import asynccontextmanager
 import glob
 import shutil
@@ -42,6 +42,7 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 async def lifespan(app: FastAPI):
     clean_up_interrupted_scans()
     yield
+    scan_manager.shutdown(wait=False, cancel_futures=True)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -287,7 +288,10 @@ def nuke_history(current_user=Depends(get_current_user), db: Session = Depends(g
 #   2. the scan runs in the background, and the browser checks /status until it's done
 
 UPLOADS = {}       # upload_id -> {"user_id", "patient_id", "path"}
+UPLOADS_LOCK = threading.Lock()
 SCAN_ERRORS = {}   # scan_id -> error message, shown to the user on failure
+SCAN_ERRORS_LOCK = threading.Lock()
+scan_manager = create_scan_manager_from_env()
 
 
 def _report_path(scan_id: str) -> str:
@@ -295,12 +299,18 @@ def _report_path(scan_id: str) -> str:
 
 
 def clean_up_interrupted_scans():
-    # Scans run inside this process, so any still "processing" at startup died with the last one
+    # Scans run inside this server's worker pool, so any still queued/processing at startup died with the last process
     db = SessionLocal()
     try:
-        for scan_log in db.query(Scan_Logs).filter(Scan_Logs.status == "processing").all():
-            scan_log.status = "failed"
-            SCAN_ERRORS[scan_log.id] = "The server restarted during this scan. Please scan again."
+        interrupted = (
+            db.query(Scan_Logs)
+            .filter(Scan_Logs.status.in_(["queued", "processing"]))
+            .all()
+        )
+        with SCAN_ERRORS_LOCK:
+            for scan_log in interrupted:
+                scan_log.status = "failed"
+                SCAN_ERRORS[scan_log.id] = "The server restarted during this scan. Please scan again."
         db.commit()
     finally:
         db.close()
@@ -314,7 +324,8 @@ def clean_up_interrupted_scans():
 
 
 def _get_upload(upload_id: str, user_id: str) -> dict:
-    upload = UPLOADS.get(upload_id)
+    with UPLOADS_LOCK:
+        upload = UPLOADS.get(upload_id)
     if not upload or upload["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="Upload not found")
     return upload
@@ -332,27 +343,34 @@ def _get_own_scan(db: Session, scan_id: str, user_id: str):
     return scan_log
 
 
-def _run_scan(scan_id: str, slide_path: str, patient_name: str):
-    # Runs in its own thread, so it needs its own database session
+def _mark_scan_processing(scan_id: str) -> None:
     db = SessionLocal()
-    scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
+    try:
+        scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
+        if scan_log and scan_log.status == "queued":
+            scan_log.status = "processing"
+            db.commit()
+    finally:
+        db.close()
+
+
+def _complete_scan(scan_id: str, patient_name: str, result: dict, pdf_bytes: bytes) -> None:
+    db = SessionLocal()
     pdf_url = None
     try:
-        # Run the actual segmentation + classification pipeline (takes minutes)
-        result = process_slide(slide_path)
+        scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
+        if not scan_log:
+            # User deleted the scan record while it was running
+            return
 
-        # report break down
         scan_log.xray_image = result["thumbnail"]  # annotated thumbnail, base64
         scan_log.result = json.dumps({
             "tumor_detected": result["tumor_detected"],
             "diagnosis": result["diagnosis"],
             "tumor_tile_count": result["tumor_tile_count"],
-            # "vote_breakdown": result.get("vote_breakdown"),
             "message": result["message"],
         })
         scan_log.confidence_score = result["confidence_score"]
-
-        pdf_bytes = generate_pdf_report(result, patient_name, scan_id)
 
         filename = f"scan_report_{patient_name}_{scan_id}"
         pdf_upload = upload_pdf(pdf_bytes, filename)
@@ -365,12 +383,8 @@ def _run_scan(scan_id: str, slide_path: str, patient_name: str):
 
         scan_log.status = "completed"
         db.commit()
-
-    except Exception as e:
-        print(f"Scan {scan_id} failed: {e}")
+    except Exception:
         db.rollback()
-
-        # Nothing was saved, so don't leave the pdf behind
         if pdf_url:
             try:
                 delete_pdf(pdf_url)
@@ -378,19 +392,37 @@ def _run_scan(scan_id: str, slide_path: str, patient_name: str):
                 print(f"Report of scan {scan_id} was not deleted: {delete_error}")
         if os.path.exists(_report_path(scan_id)):
             os.remove(_report_path(scan_id))
+        raise
+    finally:
+        db.close()
 
-        # The record is gone if the user deleted it during the scan
+
+def _fail_scan(scan_id: str, error: Exception) -> None:
+    print(f"Scan {scan_id} failed: {error}")
+    if os.path.exists(_report_path(scan_id)):
+        try:
+            os.remove(_report_path(scan_id))
+        except OSError:
+            pass
+
+    db = SessionLocal()
+    try:
         scan_log = db.query(Scan_Logs).filter(Scan_Logs.id == scan_id).first()
         if scan_log:
-            SCAN_ERRORS[scan_id] = str(e)
+            with SCAN_ERRORS_LOCK:
+                SCAN_ERRORS[scan_id] = str(error)
             scan_log.status = "failed"
             db.commit()
-
     finally:
-        # discard the slide file after finished
-        if os.path.exists(slide_path):
-            os.remove(slide_path)
         db.close()
+
+
+def _cleanup_slide_file(scan_id: str, slide_path: str) -> None:
+    if os.path.exists(slide_path):
+        try:
+            os.remove(slide_path)
+        except OSError as e:
+            print(f"Could not remove slide file {slide_path} for scan {scan_id}: {e}")
 
 
 @app.post("/scan/upload/start")
@@ -411,7 +443,8 @@ def start_upload(patient_id: str = Form(...), filename: str = Form(...), current
     path = os.path.join(tempfile.gettempdir(), f"upload_{upload_id}{ext}")
     open(path, "wb").close()
 
-    UPLOADS[upload_id] = {"user_id": current_user.id, "patient_id": patient_id, "path": path}
+    with UPLOADS_LOCK:
+        UPLOADS[upload_id] = {"user_id": current_user.id, "patient_id": patient_id, "path": path}
     return {"upload_id": upload_id}
 
 
@@ -434,30 +467,54 @@ def upload_chunk(upload_id: str, offset: int = Form(...), chunk: UploadFile = Fi
 @app.post("/scan/upload/{upload_id}/finish")
 def finish_upload(upload_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     upload = _get_upload(upload_id, current_user.id)
-    UPLOADS.pop(upload_id, None)
 
     patient = db.query(Patients).filter(Patients.id == upload["patient_id"]).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
 
     # crash mid-scan still leaves a record rather than all gone
     scan_log = Scan_Logs(
         patient_id=patient.id,
         xray_image="",  # filled in with the annotated thumbnail after processing
-        status="processing",
+        status="queued",
         model_version="UNet_resnet18_512_2 + efficientnet_1024_0",
     )
     db.add(scan_log)
     db.commit()
     db.refresh(scan_log)
 
-    threading.Thread(target=_run_scan, args=(scan_log.id, upload["path"], patient.name), daemon=True).start()
+    try:
+        scan_manager.submit(
+            scan_id=scan_log.id,
+            slide_path=upload["path"],
+            patient_name=patient.name,
+            on_start=_mark_scan_processing,
+            on_complete=lambda sid, res, pdf, pname=patient.name: _complete_scan(sid, pname, res, pdf),
+            on_error=_fail_scan,
+            on_finally=_cleanup_slide_file,
+        )
+    except ScanQueueFullError as e:
+        db.delete(scan_log)
+        db.commit()
+        raise HTTPException(status_code=503, detail=str(e))
 
-    return {"scan_id": scan_log.id}
+    with UPLOADS_LOCK:
+        UPLOADS.pop(upload_id, None)
+
+    return {"scan_id": scan_log.id, "status": scan_log.status}
+
+
+@app.get("/scan/queue/status")
+def scan_queue_status(current_user=Depends(get_current_user)):
+    return scan_manager.stats()
 
 
 @app.get("/scan/{scan_id}/status")
 def scan_status(scan_id: str, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     scan_log = _get_own_scan(db, scan_id, current_user.id)
-    return {"status": scan_log.status, "error": SCAN_ERRORS.get(scan_id)}
+    with SCAN_ERRORS_LOCK:
+        error_msg = SCAN_ERRORS.get(scan_id)
+    return {"status": scan_log.status, "error": error_msg}
 
 
 @app.get("/scan/{scan_id}/report")
