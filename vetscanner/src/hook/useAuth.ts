@@ -28,7 +28,7 @@ export function useAuth() {
         return data
     }
 
-    const register = async (email: string, password: string) => {
+    const register = async (email: string, password: string, rememberMe = false) => {
         setLoading(true)
 
         const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/register`, {
@@ -36,10 +36,12 @@ export function useAuth() {
             headers: {
                 "Content-Type": "application/json"
             },
+            credentials: "include",
             body: JSON.stringify({
                 email,
                 password,
-                name: email.split("@")[0]
+                name: email.split("@")[0],
+                remember_me: rememberMe
             })
         })
 

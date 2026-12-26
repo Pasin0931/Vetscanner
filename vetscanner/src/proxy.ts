@@ -2,12 +2,20 @@ import { NextResponse, type NextRequest } from "next/server"
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:8000"
 const LOGIN_PATH = "/authentication?tab=Login"
+const DASHBOARD_PATH = "/dashboard"
 
-// redirects to login if the session is missing or expired
+// Handles auth redirects on the server before any page renders:
+// - Protected routes: redirect to login if session is missing or invalid
+// - Auth routes (/authentication): redirect immediately to /dashboard if session is already valid
 export async function proxy(request: NextRequest) {
+    const { pathname } = request.nextUrl
+    const isAuthRoute = pathname.startsWith("/authentication")
     const sessionId = request.cookies.get("session_id")?.value
 
     if (!sessionId) {
+        if (isAuthRoute) {
+            return NextResponse.next()
+        }
         return NextResponse.redirect(new URL(LOGIN_PATH, request.url))
     }
 
@@ -17,6 +25,18 @@ export async function proxy(request: NextRequest) {
             cache: "no-store",
             signal: AbortSignal.timeout(5000),
         })
+
+        if (isAuthRoute) {
+            if (res.ok) {
+                return NextResponse.redirect(new URL(DASHBOARD_PATH, request.url))
+            }
+            if (res.status === 401) {
+                const response = NextResponse.next()
+                response.cookies.delete("session_id")
+                return response
+            }
+            return NextResponse.next()
+        }
 
         if (res.status === 401) {
             const response = NextResponse.redirect(new URL(LOGIN_PATH, request.url))
@@ -30,9 +50,11 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next()
 }
 
-// Protected pages
+// Protected pages and auth page
 export const config = {
     matcher: [
+        "/authentication",
+        "/authentication/:path*",
         "/dashboard/:path*",
         "/patient/:path*",
         "/scan/:path*",

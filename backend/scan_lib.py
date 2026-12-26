@@ -2,8 +2,9 @@ import os
 import io
 import base64
 import functools
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 import torch
@@ -103,19 +104,40 @@ TUMOR_FRACTION_THRESHOLD = 0.3
 SUB_TILE_GRID = 2
 
 
-# --- Model loading (runs once at import time) --------------------------------
+# --- Model loading (lazy, thread-safe, once per process) ---------------------
 
-print("[scan_service] Loading segmentation model...")
-segmentation_learner = load_learner(MODEL_DIR, SEGMENTATION_MODEL_FILE)
-segmentation_learner.model.eval()
+_model_load_lock = threading.Lock()
+_segmentation_lock = threading.Lock()
+_classification_lock = threading.Lock()
 
-print("[scan_service] Loading classification model...")
-classification_learner = load_learner(MODEL_DIR, CLASSIFICATION_MODEL_FILE)
-classification_learner.model.eval()
-
-print("[scan_service] Models loaded.")
-
+segmentation_learner = None
+classification_learner = None
 _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def load_models():
+    """Load segmentation and classification models once per process."""
+    global segmentation_learner, classification_learner
+
+    if segmentation_learner is not None and classification_learner is not None:
+        return segmentation_learner, classification_learner
+
+    with _model_load_lock:
+        if segmentation_learner is None:
+            print(f"[scan_service pid={os.getpid()}] Loading segmentation model...")
+            seg = load_learner(MODEL_DIR, SEGMENTATION_MODEL_FILE)
+            seg.model.eval()
+            segmentation_learner = seg
+
+        if classification_learner is None:
+            print(f"[scan_service pid={os.getpid()}] Loading classification model...")
+            clf = load_learner(MODEL_DIR, CLASSIFICATION_MODEL_FILE)
+            clf.model.eval()
+            classification_learner = clf
+
+        print(f"[scan_service pid={os.getpid()}] Models loaded.")
+
+    return segmentation_learner, classification_learner
 
 
 # --- Helpers ------------------------------------------------------------------
@@ -264,7 +286,8 @@ def _run_segmentation_grid(slide: "openslide.OpenSlide") -> tuple:
     # whole-slide image).
     tumor_mask = np.zeros((level_h, level_w), dtype=np.uint8)
 
-    stats = segmentation_learner.data.stats
+    seg_learner, _ = load_models()
+    stats = seg_learner.data.stats
 
     with torch.no_grad():
         # The last row/column is shifted back to end exactly at the slide
@@ -287,7 +310,9 @@ def _run_segmentation_grid(slide: "openslide.OpenSlide") -> tuple:
                     continue
 
                 tensor = _normalize_patch(rgb, stats).unsqueeze(0).to(_device)
-                pred = segmentation_learner.model(tensor)
+                # Fastai v1 DynamicUnet uses stateful forward hooks; guard per-process inference
+                with _segmentation_lock:
+                    pred = seg_learner.model(tensor)
                 # Per-pixel class map for this tile (H x W), not a single scalar
                 pred_class_map = torch.softmax(pred, dim=1).argmax(dim=1).squeeze(0).cpu().numpy()
 
@@ -394,7 +419,8 @@ def _run_classification_on_tiles(slide: "openslide.OpenSlide", tumor_tile_coords
     of an empty vote_counts result for what happens if ALL tiles disagree).
     """
     patch_size = CLASSIFICATION_PATCH_SIZE
-    stats = classification_learner.data.stats
+    _, clf_learner = load_models()
+    stats = clf_learner.data.stats
     vote_counts: dict = {}
     class_by_tile: dict = {}
 
@@ -412,7 +438,8 @@ def _run_classification_on_tiles(slide: "openslide.OpenSlide", tumor_tile_coords
             rgb = np.array(region.convert("RGB"), dtype=np.float32) / 255.0
 
             tensor = _normalize_patch(rgb, stats).unsqueeze(0).to(_device)
-            pred = classification_learner.model(tensor)
+            with _classification_lock:
+                pred = clf_learner.model(tensor)
             pred_class = torch.softmax(pred, dim=1).argmax(dim=1).item()
 
             if pred_class == 0:
@@ -683,3 +710,14 @@ def process_slide(svs_path: str) -> dict:
 
     finally:
         slide.close()
+
+
+def run_slide_pipeline(svs_path: str, patient_name: str, scan_id: str) -> Tuple[dict, bytes]:
+    """
+    Top-level picklable worker entry point for ProcessPoolExecutor.
+    Runs slide inference and PDF report generation in a worker process and
+    returns (result_dict, pdf_bytes).
+    """
+    result = process_slide(svs_path)
+    pdf_bytes = generate_pdf_report(result, patient_name, scan_id)
+    return result, pdf_bytes

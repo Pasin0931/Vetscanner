@@ -19,20 +19,18 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
     const [password, setPassword] = useState("")
     const [rememberMe, setRememberMe] = useState(false)
 
-    const [activeTab, setActiveTab] = useState(startTab)
+    const [activeTab, setActiveTab] = useState(startTab === "Register" ? "Register" : "Login")
     const [errorMsg, setErrorMsg] = useState("")
+    const [checkingAuth, setCheckingAuth] = useState(true)
 
-    const [pageLoad, setPageLoad] = useState(false)
-    const { login, register, googleLogin } = useAuth()
+    const { login, register } = useAuth()
 
     const router = useRouter();
     const handle_login_bt = async () => {
         setErrorMsg("")
         try {
             await login(email, password, rememberMe)
-            // alert("Login success")
-            // location.reload()
-            router.push("/dashboard");
+            router.replace("/dashboard");
         } catch (err) {
             console.log("Login failed !!!", err)
             setErrorMsg((err as Error).message)
@@ -42,8 +40,8 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
     const handle_register_bt = async () => {
         setErrorMsg("")
         try {
-            await register(email, password)
-            alert("Register success")
+            await register(email, password, rememberMe)
+            router.replace("/dashboard")
         } catch (err) {
             setErrorMsg((err as Error).message)
         }
@@ -52,25 +50,48 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
     const handle_oauth = async () => {
         const rememberParam = rememberMe ? "?remember_me=true" : ""
         window.location.href = `${process.env.NEXT_PUBLIC_API_URL}/auth/google/login${rememberParam}`
-        // router.push("/authentication?tab=Login")
     }
+
+    useEffect(() => {
+        setActiveTab(startTab === "Register" ? "Register" : "Login")
+    }, [startTab])
 
     useEffect(() => {
         setEmail("")
         setPassword("")
 
+        let cancelled = false
         const check_have_cookie = async () => {
-            const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/me`, {credentials: "include", method: "GET"})
-            if (res.ok) {
-                // alert("Registered")
-                router.push("/dashboard")
-            } else {
-                router.push("/authentication?tab=Login")
+            try {
+                const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/me`, {
+                    credentials: "include",
+                    method: "GET",
+                })
+                if (res.ok) {
+                    router.replace("/dashboard")
+                    return
+                }
+            } catch {
+                // Backend unreachable: fall through and show the auth form
+            }
+            if (!cancelled) {
+                setCheckingAuth(false)
             }
         }
 
         check_have_cookie()
-    }, [])
+        return () => {
+            cancelled = true
+        }
+    }, [router])
+
+    if (checkingAuth) {
+        return (
+            <div className="flex flex-col justify-center px-10 items-center bg-white py-10 gap-2 rounded-lg w-96 min-h-[380px]">
+                <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#D9D9D9] border-t-[#B1BB1E]" />
+            </div>
+        )
+    }
 
     return (
         <div className="flex flex-col justify-center px-10 items-center bg-white py-10 gap-2 rounded-lg">
