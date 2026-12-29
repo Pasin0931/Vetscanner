@@ -95,6 +95,7 @@ class RegisterRequest(BaseModel):
     email: str
     password: str
     name: str
+    remember_me: bool = False
 
 class LoginRequest(BaseModel):
     email: str

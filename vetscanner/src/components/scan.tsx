@@ -141,9 +141,8 @@ export default function ScanPage() {
         return () => setIsScanning(false)
     }, [])
 
-    // ID in the label keeps patients with the same name apart
-    const patientLabel = (p: Patient) => `${p.name} (#${p.id})`
-    const patientLabels = patients.map(patientLabel)
+    // Display only the patient name without exposing the internal ID
+    const patientLabel = (p: Patient) => p.name
 
     const validateFile = (selected: File): string | null => {
         const lowerName = selected.name.toLowerCase()
@@ -269,17 +268,21 @@ export default function ScanPage() {
                 <div className="flex flex-col gap-4">
                     <Field label="Patient" className="w-full sm:w-72">
                         <Combobox
-                            items={patientLabels}
-                            onValueChange={(val) => {
-                                const match = patients.find((p) => patientLabel(p) === val)
-                                setSelectedPatientId(match ? match.id : null)
+                            items={patients}
+                            itemToStringLabel={patientLabel}
+                            onValueChange={(val: Patient | null) => {
+                                setSelectedPatientId(val ? val.id : null)
                             }}
                         >
                             <ComboboxInput placeholder={loadingPatients ? "Loading patients..." : "Select a patient"} />
                             <ComboboxContent>
                                 <ComboboxEmpty>No patients found.</ComboboxEmpty>
                                 <ComboboxList>
-                                    {(item) => (<ComboboxItem key={item} value={item}>{item}</ComboboxItem>)}
+                                    {(item: Patient) => (
+                                        <ComboboxItem key={item.id} value={item}>
+                                            {patientLabel(item)}
+                                        </ComboboxItem>
+                                    )}
                                 </ComboboxList>
                             </ComboboxContent>
                         </Combobox>

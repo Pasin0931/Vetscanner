@@ -66,17 +66,6 @@ function formatTimestamp(value: string): string {
 
 export const columns: ColumnDef<History_fetch>[] = [
     {
-        accessorKey: "id",
-        // header:"ID"
-        header: () => <div className="text-left">ID</div>,
-        cell: ({row}) => {
-            const rowIdx = row.index + 1
-            const id = parseFloat(rowIdx.toString())            
-
-            return <div className="text-left font-medium">{id}</div>
-        }
-    },
-    {
         accessorKey: "patient",
         header: "Patient Name"
     },    
@@ -114,11 +103,6 @@ export const columns: ColumnDef<History_fetch>[] = [
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                         <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                        <DropdownMenuItem
-                            onClick={()=> navigator.clipboard.writeText(cata.id)}
-                        >
-                            Copy ID
-                        </DropdownMenuItem>
                         <DropdownMenuSeparator />
 
                         <DropdownMenuItem
