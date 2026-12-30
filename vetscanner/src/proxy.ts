@@ -9,7 +9,7 @@ const DASHBOARD_PATH = "/dashboard"
 // - Auth routes (/authentication): redirect immediately to /dashboard if session is already valid
 export async function proxy(request: NextRequest) {
     const { pathname } = request.nextUrl
-    const isAuthRoute = pathname.startsWith("/authentication")
+    const isAuthRoute = pathname === "/" || pathname.startsWith("/authentication")    
     const sessionId = request.cookies.get("session_id")?.value
 
     if (!sessionId) {
@@ -53,6 +53,7 @@ export async function proxy(request: NextRequest) {
 // Protected pages and auth page
 export const config = {
     matcher: [
+        "/",
         "/authentication",
         "/authentication/:path*",
         "/dashboard/:path*",

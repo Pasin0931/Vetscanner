@@ -140,11 +140,11 @@ export default function UsrAuth({ startTab }: UsrAuthProps) {
                         />
                         Remember me
                     </label>
-                    {activeTab === "Login" && (
+                    {/* {activeTab === "Login" && (
                         <button className="font-semibold whitespace-nowrap text-gray-500 hover:text-black">
                             Forgot password?
                         </button>
-                    )}
+                    )} */}
                 </div>
 
                 {errorMsg && (
